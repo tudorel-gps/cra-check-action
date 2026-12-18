@@ -1,0 +1,42 @@
+name: "CRA Check"
+description: "Generate a CycloneDX SBOM, check dependencies against OSV.dev and report CRA readiness."
+author: "CRA Ready"
+branding:
+  icon: "shield"
+  color: "blue"
+
+inputs:
+  path:
+    description: "Directory or dependency file to scan."
+    required: false
+    default: "."
+  sbom-name:
+    description: "File name of the generated CycloneDX SBOM."
+    required: false
+    default: "sbom.cdx.json"
+  fail-on:
+    description: "Fail the job on findings at or above this severity: none, critical, high, medium or low."
+    required: false
+    default: "critical"
+  upload-sbom:
+    description: "Upload the SBOM as a workflow artifact (true/false)."
+    required: false
+    default: "true"
+  offline:
+    description: "Skip the OSV.dev lookup (true/false)."
+    required: false
+    default: "false"
+
+outputs:
+  sbom-path:
+    description: "Path of the generated SBOM."
+  findings:
+    description: "Total number of vulnerability findings."
+  critical:
+    description: "Number of critical findings."
+  high:
+    description: "Number of high findings."
+
+runs:
+  using: "node20"
+  main: "dist/index.js"
