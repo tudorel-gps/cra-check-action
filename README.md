@@ -1,6 +1,6 @@
 # CRA Check Action
 
-Runs [`cra-check`](../cra-check) on a repository in CI: generates a **CycloneDX 1.5 SBOM**, checks every dependency against **OSV.dev**, uploads the SBOM as a workflow artifact, writes a summary to the job page and fails (or warns) on serious vulnerabilities.
+Runs [`cra-check`](https://github.com/tudorel-gps/cra-check) on a repository in CI: generates a **CycloneDX 1.5 SBOM**, checks every dependency against **OSV.dev**, uploads the SBOM as a workflow artifact, writes a summary to the job page and fails (or warns) on serious vulnerabilities.
 
 > **Not legal advice.** It is an information tool that helps you prepare for EU Cyber Resilience Act (Regulation (EU) 2024/2847) compliance. Verify against the official text.
 
