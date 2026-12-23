@@ -4,21 +4,21 @@ import { getInputs } from "../src/inputs";
 import { buildSummary, decideFailure } from "../src/summary";
 import { runCheck } from "../../cra-check/src/check";
 
-const fixtures = path.join(__dirname, "../../../fixtures");
+const fixtures = path.join(__dirname, "../../cra-check/tests/fixtures");
 
 describe("action inputs", () => {
   test("defaults", () => {
     expect(getInputs({})).toEqual({ path: ".", sbomName: "sbom.cdx.json", failOn: "critical", uploadSbom: true, offline: false });
   });
-  test("reads INPUT_* variables", () => {
+  test("reads INPUT_* variables with the names GitHub sets (hyphens kept)", () => {
     expect(
-      getInputs({ INPUT_PATH: "sub/dir", INPUT_SBOM_NAME: "x.json", INPUT_FAIL_ON: "high", INPUT_UPLOAD_SBOM: "false", INPUT_OFFLINE: "true" }),
+      getInputs({ INPUT_PATH: "sub/dir", "INPUT_SBOM-NAME": "x.json", "INPUT_FAIL-ON": "high", "INPUT_UPLOAD-SBOM": "false", INPUT_OFFLINE: "true" }),
     ).toEqual({ path: "sub/dir", sbomName: "x.json", failOn: "high", uploadSbom: false, offline: true });
   });
   test("rejects bad values", () => {
-    expect(() => getInputs({ INPUT_FAIL_ON: "apocalyptic" })).toThrow();
-    expect(() => getInputs({ INPUT_UPLOAD_SBOM: "maybe" })).toThrow();
-    expect(() => getInputs({ INPUT_SBOM_NAME: "../evil.json" })).toThrow();
+    expect(() => getInputs({ "INPUT_FAIL-ON": "apocalyptic" })).toThrow();
+    expect(() => getInputs({ "INPUT_UPLOAD-SBOM": "maybe" })).toThrow();
+    expect(() => getInputs({ "INPUT_SBOM-NAME": "../evil.json" })).toThrow();
   });
 });
 

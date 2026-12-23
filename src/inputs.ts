@@ -10,9 +10,9 @@ export interface ActionInputs {
 
 const FAIL_ON: FailOn[] = ["none", "critical", "high", "medium", "low"];
 
-/** Read action inputs from the INPUT_* environment variables set by GitHub. */
+/** Read action inputs from the INPUT_* environment variables set by GitHub, which keeps hyphens: `fail-on` is INPUT_FAIL-ON. */
 export function getInputs(env: Record<string, string | undefined>): ActionInputs {
-  const raw = (name: string, fallback: string) => (env[`INPUT_${name.toUpperCase().replace(/-/g, "_")}`] ?? fallback).trim() || fallback;
+  const raw = (name: string, fallback: string) => (env[`INPUT_${name.replace(/ /g, "_").toUpperCase()}`] ?? fallback).trim() || fallback;
   const bool = (name: string, fallback: boolean) => {
     const v = raw(name, String(fallback)).toLowerCase();
     if (["true", "1", "yes"].includes(v)) return true;
