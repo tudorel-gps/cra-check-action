@@ -1,0 +1,42 @@
+name: Test the action
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  real-run:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # tests/real-app locks lodash 4.17.20, which has known HIGH vulnerabilities.
+      - id: strict
+        continue-on-error: true
+        uses: ./
+        with:
+          path: tests/real-app
+          fail-on: high
+          upload-sbom: false
+
+      - id: custom
+        uses: ./
+        with:
+          path: tests/real-app
+          fail-on: none
+          sbom-name: custom.cdx.json
+
+      - name: Check the results
+        env:
+          STRICT: ${{ steps.strict.outcome }}
+          CUSTOM: ${{ steps.custom.outcome }}
+          HIGH: ${{ steps.custom.outputs.high }}
+        run: |
+          test "$STRICT" = failure
+          test "$CUSTOM" = success
+          test "$HIGH" -ge 1
+          test -s custom.cdx.json
