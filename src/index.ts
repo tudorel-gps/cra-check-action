@@ -50,6 +50,8 @@ export async function run(): Promise<number> {
 
   writeSummary(buildSummary(report, report.sbomPath, inputs.failOn));
 
+  if (report.incomplete) console.log(`::warning::CRA Check: the vulnerability check is incomplete. ${report.incomplete}`);
+
   const decision = decideFailure(report, inputs.failOn);
   if (decision.failed) {
     console.log(`::error::CRA Check: ${decision.reason}`);
