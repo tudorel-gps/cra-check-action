@@ -38,6 +38,8 @@ The SBOM is available in the run as the `cra-check-sbom` artifact and in the job
 | `upload-sbom` | `true` | Upload the SBOM as a workflow artifact |
 | `offline` | `false` | Skip the OSV.dev lookup |
 
+Malicious-package advisories (`MAL-...`) count as critical. Other advisories without a severity, such as many Rust ones, are listed as `UNKNOWN` and do not trigger `fail-on`.
+
 ## Outputs
 
 `sbom-path`, `findings`, `critical`, `high`.

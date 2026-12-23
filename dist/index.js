@@ -148466,7 +148466,7 @@ function licenseString(licenses) {
 
 // ../cra-check/src/sbom.ts
 var TOOL_NAME = "cra-check";
-var TOOL_VERSION = "0.1.2";
+var TOOL_VERSION = "0.1.3";
 var SPEC_VERSION = "1.5";
 function cdxLicenses(licenses) {
   if (!licenses.length) return void 0;
@@ -148610,6 +148610,7 @@ function summarizeVuln(v, c) {
     const map = { CRITICAL: "CRITICAL", HIGH: "HIGH", MODERATE: "MEDIUM", MEDIUM: "MEDIUM", LOW: "LOW" };
     severity = map[label] ?? "UNKNOWN";
   }
+  if (severity === "UNKNOWN" && v.id.startsWith("MAL-")) severity = "CRITICAL";
   return {
     id: v.id,
     aliases: v.aliases ?? [],
