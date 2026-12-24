@@ -142205,10 +142205,9 @@ function stripPeers(v) {
 function parsePnpmKey(key, lockVersion) {
   let k = key.replace(/^\//, "");
   k = k.replace(/\(.*$/, "");
-  if (lockVersion < 6 && !k.includes("@", 1)) {
-    const idx = k.lastIndexOf("/");
-    if (idx <= 0) return null;
-    return { name: k.slice(0, idx), version: stripPeers(k.slice(idx + 1)) };
+  if (lockVersion < 6) {
+    const m = /^(@[^/]+\/[^/]+|[^/]+)\/([^/]+)$/.exec(k);
+    if (m) return { name: m[1], version: stripPeers(m[2]) };
   }
   const at = k.lastIndexOf("@");
   if (at <= 0) return null;
@@ -148589,14 +148588,14 @@ var OSV = "https://api.osv.dev/v1";
 var MAX_DETAIL_FETCHES = 400;
 var RETRY_DELAYS_MS = [300, 900];
 var MAX_RESULT_PAGES = 10;
-async function fetchWithRetry(fetchImpl, url, init, timeoutMs) {
+async function fetchWithRetry(fetchImpl, url, init, timeoutMs, retryUntil) {
   for (let attempt = 0; ; attempt++) {
-    const last = attempt >= RETRY_DELAYS_MS.length;
+    const last = () => attempt >= RETRY_DELAYS_MS.length || Date.now() >= retryUntil;
     try {
       const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
-      if (last || res.status < 500 && res.status !== 429) return res;
+      if (last() || res.status < 500 && res.status !== 429) return res;
     } catch (e) {
-      if (last || e.name === "TimeoutError") throw e;
+      if (last() || e.name === "TimeoutError") throw e;
     }
     await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
   }
@@ -148649,18 +148648,20 @@ async function mapLimit(items, limit, fn) {
   );
   return out;
 }
-async function scanWithOsv(components, fetchImpl = fetch, timeoutMs = 3e4) {
+async function scanWithOsv(components, fetchImpl = fetch, timeoutMs = 3e4, retryBudgetMs = 6e4) {
   const warnings = [];
   const queryable = components.filter((c) => c.version && !c.unresolved);
   const skipped = components.length - queryable.length;
   if (skipped) warnings.push(`${skipped} component(s) without an exact version were not checked.`);
+  const retryUntil = Date.now() + retryBudgetMs;
+  const problems = [];
   const hits = /* @__PURE__ */ new Map();
   for (let start = 0; start < queryable.length; start += 1e3) {
     const chunk = queryable.slice(start, start + 1e3);
     let pending = chunk.map((c) => ({ c }));
     for (let page = 0; page < MAX_RESULT_PAGES && pending.length; page++) {
       const body = JSON.stringify({ queries: pending.map(({ c, token }) => ({ package: { purl: c.purl }, ...token ? { page_token: token } : {} })) });
-      const res = await fetchWithRetry(fetchImpl, `${OSV}/querybatch`, { method: "POST", headers: { "Content-Type": "application/json" }, body }, timeoutMs);
+      const res = await fetchWithRetry(fetchImpl, `${OSV}/querybatch`, { method: "POST", headers: { "Content-Type": "application/json" }, body }, timeoutMs, retryUntil);
       if (!res.ok) throw new Error(`OSV error ${res.status}`);
       const data = await res.json();
       const next = [];
@@ -148671,28 +148672,29 @@ async function scanWithOsv(components, fetchImpl = fetch, timeoutMs = 3e4) {
       });
       pending = next;
     }
+    if (pending.length) problems.push(`OSV.dev has more results for ${pending.length} component(s) than were read.`);
   }
   let ids = [...hits.keys()].sort((a, b) => Number(isMalware(b)) - Number(isMalware(a)));
   if (ids.length > MAX_DETAIL_FETCHES) {
-    warnings.push(`Showing details for the first ${MAX_DETAIL_FETCHES} of ${ids.length} advisories.`);
+    problems.push(`Showing details for the first ${MAX_DETAIL_FETCHES} of ${ids.length} advisories.`);
     ids = ids.slice(0, MAX_DETAIL_FETCHES);
   }
   const failed = /* @__PURE__ */ new Set();
   const details = await mapLimit(ids, 8, async (id) => {
     try {
-      const res = await fetchWithRetry(fetchImpl, `${OSV}/vulns/${encodeURIComponent(id)}`, {}, timeoutMs);
+      const res = await fetchWithRetry(fetchImpl, `${OSV}/vulns/${encodeURIComponent(id)}`, {}, timeoutMs, retryUntil);
       if (res.ok) return await res.json();
     } catch {
     }
     failed.add(id);
     return { id };
   });
-  const incomplete = failed.size ? `${failed.size} advisory record(s) could not be loaded from OSV.dev, so their severity is unknown.` : void 0;
-  if (incomplete) warnings.push(incomplete);
+  if (failed.size) problems.push(`${failed.size} advisory record(s) could not be loaded from OSV.dev, so their severity is unknown.`);
+  warnings.push(...problems);
   const findings = [];
   for (const v of details) for (const c of hits.get(v.id) ?? []) findings.push(summarizeVuln(v, c));
   findings.sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || sortScore(b) - sortScore(a) || a.id.localeCompare(b.id));
-  return { findings, scanned: queryable.length, skipped, warnings, incomplete };
+  return { findings, scanned: queryable.length, skipped, warnings, incomplete: problems.join(" ") || void 0 };
 }
 function severityCounts(findings) {
   const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, NONE: 0, UNKNOWN: 0 };
