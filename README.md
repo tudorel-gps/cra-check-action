@@ -1,6 +1,6 @@
 # CRA Check Action
 
-Part of the [Tefitzco tools](https://github.com/tudorel-gps/tefitzco-hub).
+Part of the [Tefitzco tools](https://tefitzco.com).
 
 Runs [`cra-check`](https://github.com/tudorel-gps/cra-check) on a repository in CI: generates a **CycloneDX 1.5 SBOM**, checks every dependency against **OSV.dev**, uploads the SBOM as a workflow artifact, writes a summary to the job page and fails (or warns) on serious vulnerabilities.
 
@@ -37,6 +37,8 @@ The SBOM is available in the run as the `cra-check-sbom` artifact and in the job
 | `fail-on` | `critical` | Fail on findings at or above this severity (`none` never fails) |
 | `upload-sbom` | `true` | Upload the SBOM as a workflow artifact |
 | `offline` | `false` | Skip the OSV.dev lookup |
+
+Malicious-package advisories (`MAL-...`) count as critical. Other advisories without a severity, such as many Rust ones, are listed as `UNKNOWN` and do not trigger `fail-on`. If OSV.dev cannot be reached, the job does not fail; the run shows a warning that the check is incomplete.
 
 ## Outputs
 

@@ -142205,10 +142205,9 @@ function stripPeers(v) {
 function parsePnpmKey(key, lockVersion) {
   let k = key.replace(/^\//, "");
   k = k.replace(/\(.*$/, "");
-  if (lockVersion < 6 && !k.includes("@", 1)) {
-    const idx = k.lastIndexOf("/");
-    if (idx <= 0) return null;
-    return { name: k.slice(0, idx), version: stripPeers(k.slice(idx + 1)) };
+  if (lockVersion < 6) {
+    const m = /^(@[^/]+\/[^/]+|[^/]+)\/([^/]+)$/.exec(k);
+    if (m) return { name: m[1], version: stripPeers(m[2]) };
   }
   const at = k.lastIndexOf("@");
   if (at <= 0) return null;
@@ -142241,6 +142240,11 @@ function parsePnpmLock(file, content) {
       })
     );
   }
+  const lookup = (name, v) => {
+    if (!v.startsWith("/") && (/^\d/.test(v) || !v.includes("@"))) return byNV.get(key(name, stripPeers(v)));
+    const pk = parsePnpmKey(v, lockVersion);
+    return pk ? byNV.get(key(pk.name, pk.version)) : void 0;
+  };
   const depSources = lockVersion >= 9 ? snapshots : packages;
   for (const [k, raw] of Object.entries(depSources)) {
     const parsed = parsePnpmKey(k, lockVersion);
@@ -142250,14 +142254,7 @@ function parsePnpmLock(file, content) {
     const p = obj(raw);
     const edges = new Set(c.dependsOn);
     for (const [dn, dv] of Object.entries({ ...obj(p.dependencies), ...obj(p.optionalDependencies) })) {
-      const v = String(dv);
-      let target;
-      if (v.startsWith("/") || v.includes("@") && !/^\d/.test(v)) {
-        const pk = parsePnpmKey(v, lockVersion);
-        target = pk ? byNV.get(key(pk.name, pk.version)) : void 0;
-      } else {
-        target = byNV.get(key(dn, stripPeers(v)));
-      }
+      const target = lookup(dn, String(dv));
       if (target) edges.add(target.purl);
     }
     c.dependsOn = [...edges];
@@ -142270,7 +142267,7 @@ function parsePnpmLock(file, content) {
       for (const [dn, dv] of Object.entries(obj(r[section]))) {
         const v = typeof dv === "string" ? dv : str(obj(dv).version) ?? "";
         if (v.startsWith("link:")) continue;
-        const c = byNV.get(key(dn, stripPeers(v)));
+        const c = lookup(dn, v);
         if (c) {
           c.direct = true;
           if (section === "devDependencies") c.scope = "optional";
@@ -148466,7 +148463,7 @@ function licenseString(licenses) {
 
 // ../cra-check/src/sbom.ts
 var TOOL_NAME = "cra-check";
-var TOOL_VERSION = "0.1.2";
+var TOOL_VERSION = "0.1.3";
 var SPEC_VERSION = "1.5";
 function cdxLicenses(licenses) {
   if (!licenses.length) return void 0;
@@ -148589,12 +148586,28 @@ var SEVERITY_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW", "NONE", "UNKNOWN"];
 // ../cra-check/src/scan/osv.ts
 var OSV = "https://api.osv.dev/v1";
 var MAX_DETAIL_FETCHES = 400;
+var RETRY_DELAYS_MS = [300, 900];
+var MAX_RESULT_PAGES = 10;
+async function fetchWithRetry(fetchImpl, url, init, timeoutMs, retryUntil) {
+  for (let attempt = 0; ; attempt++) {
+    const last = () => attempt >= RETRY_DELAYS_MS.length || Date.now() >= retryUntil;
+    try {
+      const res = await fetchImpl(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      if (last() || res.status < 500 && res.status !== 429) return res;
+    } catch (e) {
+      if (last() || e.name === "TimeoutError") throw e;
+    }
+    await new Promise((resolve) => setTimeout(resolve, RETRY_DELAYS_MS[attempt]));
+  }
+}
 function sameName(ecosystem, a, b) {
   if (!a || !b) return false;
   if (ecosystem === "pypi") return normalizePypiName(a) === normalizePypiName(b);
   if (ecosystem === "composer") return a.toLowerCase() === b.toLowerCase();
   return a === b;
 }
+var isMalware = (id) => id.startsWith("MAL-");
+var sortScore = (f) => f.score ?? (isMalware(f.id) ? Infinity : 0);
 function summarizeVuln(v, c) {
   const osvEco = OSV_ECOSYSTEM[c.ecosystem];
   const affected = (v.affected ?? []).filter((a) => a.package?.ecosystem?.split(":")[0] === osvEco && sameName(c.ecosystem, a.package?.name, c.name));
@@ -148610,6 +148623,7 @@ function summarizeVuln(v, c) {
     const map = { CRITICAL: "CRITICAL", HIGH: "HIGH", MODERATE: "MEDIUM", MEDIUM: "MEDIUM", LOW: "LOW" };
     severity = map[label] ?? "UNKNOWN";
   }
+  if (severity === "UNKNOWN" && isMalware(v.id)) severity = "CRITICAL";
   return {
     id: v.id,
     aliases: v.aliases ?? [],
@@ -148634,43 +148648,53 @@ async function mapLimit(items, limit, fn) {
   );
   return out;
 }
-async function scanWithOsv(components, fetchImpl = fetch, timeoutMs = 3e4) {
+async function scanWithOsv(components, fetchImpl = fetch, timeoutMs = 3e4, retryBudgetMs = 6e4) {
   const warnings = [];
   const queryable = components.filter((c) => c.version && !c.unresolved);
   const skipped = components.length - queryable.length;
   if (skipped) warnings.push(`${skipped} component(s) without an exact version were not checked.`);
+  const retryUntil = Date.now() + retryBudgetMs;
+  const problems = [];
   const hits = /* @__PURE__ */ new Map();
   for (let start = 0; start < queryable.length; start += 1e3) {
     const chunk = queryable.slice(start, start + 1e3);
-    const res = await fetchImpl(`${OSV}/querybatch`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ queries: chunk.map((c) => ({ package: { purl: c.purl } })) }),
-      signal: AbortSignal.timeout(timeoutMs)
-    });
-    if (!res.ok) throw new Error(`OSV error ${res.status}`);
-    const data = await res.json();
-    (data.results ?? []).forEach((r, idx) => {
-      for (const v of r.vulns ?? []) hits.set(v.id, [...hits.get(v.id) ?? [], chunk[idx]]);
-    });
+    let pending = chunk.map((c) => ({ c }));
+    for (let page = 0; page < MAX_RESULT_PAGES && pending.length; page++) {
+      const body = JSON.stringify({ queries: pending.map(({ c, token }) => ({ package: { purl: c.purl }, ...token ? { page_token: token } : {} })) });
+      const res = await fetchWithRetry(fetchImpl, `${OSV}/querybatch`, { method: "POST", headers: { "Content-Type": "application/json" }, body }, timeoutMs, retryUntil);
+      if (!res.ok) throw new Error(`OSV error ${res.status}`);
+      const data = await res.json();
+      const next = [];
+      (data.results ?? []).forEach((r, idx) => {
+        const { c } = pending[idx];
+        for (const v of r.vulns ?? []) hits.set(v.id, [...hits.get(v.id) ?? [], c]);
+        if (r.next_page_token) next.push({ c, token: r.next_page_token });
+      });
+      pending = next;
+    }
+    if (pending.length) problems.push(`OSV.dev has more results for ${pending.length} component(s) than were read.`);
   }
-  let ids = [...hits.keys()];
+  let ids = [...hits.keys()].sort((a, b) => Number(isMalware(b)) - Number(isMalware(a)));
   if (ids.length > MAX_DETAIL_FETCHES) {
-    warnings.push(`Showing details for the first ${MAX_DETAIL_FETCHES} of ${ids.length} advisories.`);
+    problems.push(`Showing details for the first ${MAX_DETAIL_FETCHES} of ${ids.length} advisories.`);
     ids = ids.slice(0, MAX_DETAIL_FETCHES);
   }
+  const failed = /* @__PURE__ */ new Set();
   const details = await mapLimit(ids, 8, async (id) => {
     try {
-      const res = await fetchImpl(`${OSV}/vulns/${encodeURIComponent(id)}`, { signal: AbortSignal.timeout(timeoutMs) });
-      return res.ok ? await res.json() : { id };
+      const res = await fetchWithRetry(fetchImpl, `${OSV}/vulns/${encodeURIComponent(id)}`, {}, timeoutMs, retryUntil);
+      if (res.ok) return await res.json();
     } catch {
-      return { id };
     }
+    failed.add(id);
+    return { id };
   });
+  if (failed.size) problems.push(`${failed.size} advisory record(s) could not be loaded from OSV.dev, so their severity is unknown.`);
+  warnings.push(...problems);
   const findings = [];
   for (const v of details) for (const c of hits.get(v.id) ?? []) findings.push(summarizeVuln(v, c));
-  findings.sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || (b.score ?? 0) - (a.score ?? 0) || a.id.localeCompare(b.id));
-  return { findings, scanned: queryable.length, skipped, warnings };
+  findings.sort((a, b) => SEVERITY_ORDER.indexOf(a.severity) - SEVERITY_ORDER.indexOf(b.severity) || sortScore(b) - sortScore(a) || a.id.localeCompare(b.id));
+  return { findings, scanned: queryable.length, skipped, warnings, incomplete: problems.join(" ") || void 0 };
 }
 function severityCounts(findings) {
   const counts = { CRITICAL: 0, HIGH: 0, MEDIUM: 0, LOW: 0, NONE: 0, UNKNOWN: 0 };
@@ -148763,13 +148787,16 @@ async function runCheck(opts) {
     import_node_fs.default.writeFileSync(sbomPath, JSON.stringify(sbom, null, 2) + "\n", "utf8");
   }
   let vulnerabilities = null;
+  let incomplete;
   const warnings = [...parsed.warnings];
   if (!opts.offline) {
     try {
       vulnerabilities = await scanWithOsv(parsed.components, opts.fetchImpl ?? fetch);
       warnings.push(...vulnerabilities.warnings);
+      incomplete = vulnerabilities.incomplete;
     } catch (e) {
-      warnings.push(`Vulnerability lookup failed (${e.message}). Re-run when OSV.dev is reachable.`);
+      incomplete = `Vulnerability lookup failed (${e.message}). Re-run when OSV.dev is reachable.`;
+      warnings.push(incomplete);
     }
   }
   return {
@@ -148784,7 +148811,8 @@ async function runCheck(opts) {
     severity: severityCounts(vulnerabilities?.findings ?? []),
     sbom,
     sbomPath,
-    warnings
+    warnings,
+    incomplete
   };
 }
 
@@ -149005,6 +149033,7 @@ async function run() {
     }
   }
   writeSummary(buildSummary(report, report.sbomPath, inputs.failOn));
+  if (report.incomplete) console.log(`::warning::CRA Check: the vulnerability check is incomplete. ${report.incomplete}`);
   const decision = decideFailure(report, inputs.failOn);
   if (decision.failed) {
     console.log(`::error::CRA Check: ${decision.reason}`);
